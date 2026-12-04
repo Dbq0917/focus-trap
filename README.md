@@ -251,6 +251,21 @@ A pending asynchronous or delayed return is skipped if another trap interaction 
   - If `returnFocusOnDeactivate=true` and the outside click causing deactivation is on a focusable element, focus will __not__ return to that element; instead, it will return to the node focused just before activation.
   - If `returnFocusOnDeactivate=false` and the outside click is on a focusable node, focus will __remain__ on that node instead of the node focused just before activation. If the outside click is on a non-focusable node, then "nothing" will have focus post-deactivation.
 
+##### returnFocusStorage
+
+Default: enabled when `sessionStorage` is available. Return-focus snapshots are
+kept per route so a trigger that was replaced by a client-side re-render can
+still receive focus when the trap deactivates. Set this to `false` to opt out.
+You can also pass a storage key string or an object with `storage`, `key`, and
+`route` properties. The default key is `focus-trap:return-focus`, and the
+default route is `pathname + search + hash` for the trap's document.
+
+Snapshots include a generation. A newer trap activation invalidates a delayed
+return that is still waiting to run, so focus is never sent to a stale or
+unmounted target. Legacy snapshots containing only a selector array are
+normalized with the current route and generation; unreadable entries are
+left untouched.
+
 ##### setReturnFocus
 
 ```typescript

@@ -1,3 +1,4 @@
+import { waitFor } from '@testing-library/dom';
 import { userEvent } from '@testing-library/user-event';
 
 import { createFocusTrap } from '../../index';
@@ -8,6 +9,7 @@ describe('multiple containers', () => {
   afterEach(() => {
     trap?.deactivate({ returnFocus: false });
     trap = undefined;
+    sessionStorage.clear();
   });
 
   /**
@@ -70,4 +72,40 @@ describe('multiple containers', () => {
       expect(document.getElementById(previousId)).toHaveFocus();
     }
   );
+
+  it('returns focus to a trigger whose container was replaced', async () => {
+    const trigger = document.createElement('button');
+    trigger.id = 'drawer-trigger';
+    trigger.textContent = 'open drawer';
+    document.body.appendChild(trigger);
+
+    const firstContainer = document.createElement('div');
+    const firstInput = document.createElement('input');
+    firstContainer.appendChild(firstInput);
+    document.body.appendChild(firstContainer);
+
+    trap = createFocusTrap(firstContainer, {
+      delayInitialFocus: false,
+      delayReturnFocus: false,
+      returnFocusStorageKey: 'container-swap-return-focus',
+      returnFocusRoute: () => '/items',
+      tabbableOptions: { displayCheck: 'none' },
+    });
+
+    trigger.focus();
+    trap.activate();
+
+    const replacement = trigger.cloneNode(true);
+    trigger.replaceWith(replacement);
+
+    const nextContainer = document.createElement('div');
+    const nextInput = document.createElement('input');
+    nextContainer.appendChild(nextInput);
+    document.body.appendChild(nextContainer);
+    trap.updateContainerElements(nextContainer);
+
+    trap.deactivate();
+
+    await waitFor(() => expect(replacement).toHaveFocus());
+  });
 });

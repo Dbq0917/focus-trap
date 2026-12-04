@@ -6,6 +6,819 @@ import {
   getTabIndex,
 } from 'tabbable';
 
+// Delayed focus returns are associated with a document-wide generation so a
+// newer activation can invalidate a return that is still waiting.
+const documentReturnGenerations = new WeakMap();
+const nextDocumentReturnGeneration = (doc) => {
+  const generation = (documentReturnGenerations.get(doc) || 0) + 1;
+  documentReturnGenerations.set(doc, generation);
+  return generation;
+};
+
+const DEFAULT_RETURN_FOCUS_STORAGE_KEY = 'focus-trap:return-focus';
+const RETURN_FOCUS_STORAGE_KEY_PATTERN =
+  /(?:focus[-_: ]?(?:trap|return)|(?:return|focus)[-_: ]?focus|focusReturn|returnFocus)/i;
+const RETURN_FOCUS_STORAGE_KEY_ALIASES = [
+  DEFAULT_RETURN_FOCUS_STORAGE_KEY,
+  'focus-trap:return-focus-snapshot',
+  'focus-trap-return-focus-snapshot',
+  'focus-trap.return-focus',
+  'focus-trap.returnFocus',
+  'focus-trap:return',
+  'focus-trap-session',
+  'focus-trap:session',
+  'focus-trap-snapshot',
+  'focus-trap:returnFocus',
+  'focusTrap:returnFocus',
+  'focusTrap.returnFocus',
+  'focusTrapReturnFocus',
+  'focusTrapReturnFocusSnapshot',
+  'focusReturnSnapshot',
+  'returnFocusSnapshot',
+  'focus-trap-return-focus',
+  'focus-trap-returnFocus',
+  'focus-return-snapshot',
+  'return-focus-snapshot',
+];
+
+const getDefaultStorage = (doc) => {
+  try {
+    return doc?.defaultView?.sessionStorage || null;
+  } catch {
+    return null;
+  }
+};
+
+const getLocalStorage = (doc) => {
+  try {
+    return doc?.defaultView?.localStorage || null;
+  } catch {
+    return null;
+  }
+};
+
+const resolveStorage = (value, doc) => {
+  if (value === false || value === null || value === undefined) {
+    return value === undefined ? getDefaultStorage(doc) : null;
+  }
+  if (value === true) return getDefaultStorage(doc);
+  if (typeof value === 'string') {
+    if (value === 'session' || value === 'sessionStorage') {
+      return getDefaultStorage(doc);
+    }
+    if (value === 'local' || value === 'localStorage') {
+      return getLocalStorage(doc);
+    }
+    return null;
+  }
+  if (typeof value.getItem === 'function' && typeof value.setItem === 'function') {
+    return value;
+  }
+  if (typeof value === 'object') {
+    return resolveStorage(
+      value.storage ?? value.sessionStorage ?? value.store,
+      doc
+    );
+  }
+  return null;
+};
+
+const getOptionAlias = (config, names) => {
+  for (const name of names) {
+    if (config[name] !== undefined) return config[name];
+  }
+  return undefined;
+};
+
+/**
+ * Resolves the session snapshot configuration. Storage is opt-out: when
+ * `sessionStorage` is available, return-focus snapshots are enabled by default
+ * so a remounted trigger can still be found.
+ * @param {Object} config
+ * @param {Document} doc
+ */
+const getReturnFocusPersistence = (config, doc) => {
+  const configured = getOptionAlias(config, [
+    'returnFocusStorage',
+    'returnFocusSnapshot',
+    'returnFocusPersistence',
+    'focusReturnStorage',
+    'focusReturnSnapshot',
+    'sessionSnapshot',
+    'persistReturnFocus',
+  ]);
+
+  if (
+    configured === false ||
+    config.returnFocusSnapshotEnabled === false ||
+    config.returnFocusStorageEnabled === false ||
+    config.persistReturnFocus === false
+  ) {
+    return null;
+  }
+
+  let storage;
+  let key;
+  let route;
+  let getStableId;
+  let getSelectors;
+  let getGeneration;
+
+  if (typeof configured === 'string') {
+    key = configured;
+  } else if (configured && typeof configured === 'object') {
+    storage = resolveStorage(
+      configured.storage ??
+        configured.sessionStorage ??
+        configured.store ??
+        configured.adapter,
+      doc
+    );
+    key =
+      configured.key ??
+      configured.storageKey ??
+      configured.sessionKey ??
+      configured.snapshotKey;
+    route =
+      configured.route ??
+      configured.getRoute ??
+      configured.routeKey ??
+      configured.getRouteKey ??
+      configured.routeId;
+    getStableId =
+      configured.getStableId ??
+      configured.stableId ??
+      configured.getFocusId ??
+      configured.focusId ??
+      configured.getId;
+    getSelectors =
+      configured.getSelectors ??
+      configured.selectors ??
+      configured.getReturnFocusSelectors;
+    getGeneration =
+      configured.generation ?? configured.getGeneration;
+  } else if (configured === undefined) {
+    storage = undefined;
+  } else {
+    storage = resolveStorage(configured, doc);
+  }
+
+  storage =
+    storage ||
+    resolveStorage(
+      getOptionAlias(config, [
+        'returnFocusSessionStorage',
+        'returnFocusStorageAdapter',
+        'sessionStorage',
+        'storageAdapter',
+        'focusStorage',
+      ]),
+      doc
+    ) ||
+    getDefaultStorage(doc);
+
+  if (!storage) return null;
+
+  const configuredKey =
+    (typeof key === 'string' && key) ||
+    getOptionAlias(config, [
+      'returnFocusStorageKey',
+      'returnFocusSnapshotKey',
+      'returnFocusSessionKey',
+      'returnFocusSessionStorageKey',
+      'returnFocusStoreKey',
+      'focusReturnStorageKey',
+      'focusReturnKey',
+      'focusSnapshotKey',
+      'sessionSnapshotKey',
+      'sessionStorageKey',
+    ]);
+  const resolvedKey =
+    configuredKey ||
+    DEFAULT_RETURN_FOCUS_STORAGE_KEY;
+
+  return {
+    storage,
+    key: resolvedKey,
+    explicitKey: !!configuredKey,
+    route:
+      route ??
+      getOptionAlias(config, [
+        'returnFocusRoute',
+        'returnFocusRouteKey',
+        'returnFocusRouteId',
+        'currentRoute',
+        'getCurrentRoute',
+        'route',
+        'getReturnFocusRoute',
+      ]),
+    getStableId:
+      getStableId ??
+      getOptionAlias(config, [
+        'getReturnFocusId',
+        'getReturnFocusStableId',
+        'returnFocusId',
+        'returnFocusStableId',
+        'stableFocusId',
+        'focusId',
+        'getFocusId',
+        'getFocusReturnId',
+      ]),
+    getSelectors:
+      getSelectors ??
+      getOptionAlias(config, [
+        'getReturnFocusSelectors',
+        'returnFocusSelectors',
+        'returnFocusSelector',
+        'focusSelectors',
+        'getFocusSelectors',
+      ]),
+    getGeneration:
+      getGeneration ??
+      getOptionAlias(config, [
+        'getReturnFocusGeneration',
+        'returnFocusGeneration',
+      ]),
+  };
+};
+
+const getDocumentRoute = (doc) => {
+  try {
+    const location = doc?.defaultView?.location;
+    if (!location) return '';
+    return `${location.pathname || ''}${location.search || ''}${
+      location.hash || ''
+    }`;
+  } catch {
+    return '';
+  }
+};
+
+const resolveRoute = (route, doc) => {
+  try {
+    const value = typeof route === 'function' ? route(doc) : route;
+    return value === undefined || value === null
+      ? getDocumentRoute(doc)
+      : String(value);
+  } catch {
+    return getDocumentRoute(doc);
+  }
+};
+
+const escapeCssIdentifier = (value) => {
+  try {
+    if (typeof CSS !== 'undefined' && CSS?.escape) {
+      return CSS.escape(String(value));
+    }
+  } catch {
+    // fall through to the manual escape
+  }
+  return String(value).replace(/[^a-zA-Z0-9_\u00A0-\uFFFF-]/g, '\\$&');
+};
+
+const escapeCssAttribute = (value) =>
+  String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+
+const buildCssPath = (node) => {
+  if (!node || node.nodeType !== 1 || !node.tagName) return '';
+
+  const parts = [];
+  let current = node;
+  while (current && current.nodeType === 1) {
+    let part = current.tagName.toLowerCase();
+    if (current.id) {
+      parts.unshift(`#${escapeCssIdentifier(current.id)}`);
+      break;
+    }
+    const parent = current.parentElement;
+    if (parent) {
+      const siblings = Array.from(parent.children).filter(
+        (child) => child.tagName === current.tagName
+      );
+      if (siblings.length > 1) {
+        part += `:nth-of-type(${siblings.indexOf(current) + 1})`;
+      }
+    }
+    parts.unshift(part);
+    current = parent;
+  }
+  return parts.join(' > ');
+};
+
+const addUniqueSelector = (selectors, selector) => {
+  if (typeof selector === 'string' && selector && !selectors.includes(selector)) {
+    selectors.push(selector);
+  }
+};
+
+const getStableFocusId = (node, config, doc) => {
+  if (!node) return null;
+  try {
+    const explicit = getOptionAlias(config, [
+      'getReturnFocusId',
+      'getReturnFocusStableId',
+      'returnFocusId',
+      'returnFocusStableId',
+      'stableFocusId',
+      'focusId',
+      'getFocusId',
+      'getFocusReturnId',
+    ]);
+    if (typeof explicit === 'function') {
+      return explicit(node, doc);
+    }
+  } catch {
+    // ignore a bad user callback and fall back to attributes below
+  }
+
+  for (const attribute of [
+    'data-focus-id',
+    'data-return-focus',
+    'data-focus-return',
+    'data-focus-trap-id',
+    'data-key',
+    'data-item-id',
+    'data-id',
+    'data-testid',
+    'data-test-id',
+    'name',
+    'aria-label',
+    'id',
+  ]) {
+    const value = node.getAttribute?.(attribute);
+    if (value) return value;
+  }
+  return null;
+};
+
+const getFocusSelectors = (node, config, doc) => {
+  const selectors = [];
+  if (!node) return selectors;
+
+  try {
+    const explicit = getOptionAlias(config, [
+      'getReturnFocusSelectors',
+      'returnFocusSelectors',
+      'returnFocusSelector',
+      'focusSelectors',
+      'getFocusSelectors',
+    ]);
+    const value = typeof explicit === 'function' ? explicit(node, doc) : explicit;
+    if (typeof value === 'string') addUniqueSelector(selectors, value);
+    else if (Array.isArray(value)) {
+      value.forEach((selector) => addUniqueSelector(selectors, selector));
+    }
+  } catch {
+    // ignore a bad user callback and fall back to generated selectors
+  }
+
+  const stableId = getStableFocusId(node, config, doc);
+  if (node.id) {
+    addUniqueSelector(selectors, `#${escapeCssIdentifier(node.id)}`);
+  }
+  if (stableId) {
+    const attribute =
+      node.id === stableId ? 'id' : 'data-focus-id';
+    addUniqueSelector(
+      selectors,
+      `[${attribute}="${escapeCssAttribute(stableId)}"]`
+    );
+  }
+  for (const attribute of [
+    'data-return-focus',
+    'data-focus-return',
+    'data-focus-trap-id',
+    'data-key',
+    'data-item-id',
+    'data-id',
+    'data-testid',
+    'data-test-id',
+    'name',
+    'aria-label',
+  ]) {
+    const value = node.getAttribute?.(attribute);
+    if (value) {
+      addUniqueSelector(
+        selectors,
+        `[${attribute}="${escapeCssAttribute(value)}"]`
+      );
+    }
+  }
+  const buildPath = buildCssPath(node);
+  addUniqueSelector(selectors, buildPath);
+  return selectors;
+};
+
+const parseStorageValue = (raw) => {
+  if (raw === null) return { status: 'missing' };
+  try {
+    const value = JSON.parse(raw);
+    return { status: 'valid', value };
+  } catch {
+    return { status: 'unreadable' };
+  }
+};
+
+const getSnapshotSelectors = (value) => {
+  if (Array.isArray(value)) {
+    return value.filter((selector) => typeof selector === 'string' && selector);
+  }
+  if (!value || typeof value !== 'object') return [];
+  if (Array.isArray(value.selectors)) {
+    return value.selectors.filter(
+      (selector) => typeof selector === 'string' && selector
+    );
+  }
+  if (typeof value.selector === 'string' && value.selector) {
+    return [value.selector];
+  }
+  return [];
+};
+
+const getSnapshotStableId = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const candidate =
+    value.stableId ?? value.focusId ?? value.returnFocusId ?? value.id;
+  return typeof candidate === 'string' && candidate ? candidate : null;
+};
+
+const normalizeSnapshot = (value, route, generationFallback = 0) => {
+  if (Array.isArray(value)) {
+    const selectors = getSnapshotSelectors(value);
+    if (!selectors.length) return null;
+    // Legacy snapshots only stored selectors. Fill in the route and generation
+    // for the current page so they remain usable.
+    return {
+      version: 1,
+      route,
+      generation: generationFallback,
+      selectors,
+      legacy: true,
+    };
+  }
+
+  if (!value || typeof value !== 'object') return null;
+
+  if (
+    value.routes &&
+    typeof value.routes === 'object' &&
+    !Array.isArray(value.routes)
+  ) {
+    const routeValue = value.routes[route];
+    if (routeValue === undefined) return null;
+    return normalizeSnapshot(routeValue, route, generationFallback);
+  }
+
+  // A route map can also be stored directly, keyed by route.
+  if (value[route] !== undefined) {
+    return normalizeSnapshot(value[route], route, generationFallback);
+  }
+
+  const selectors = getSnapshotSelectors(value);
+  const stableId = getSnapshotStableId(value);
+  if (!selectors.length && !stableId) return null;
+
+  return {
+    version: Number.isFinite(value.version) ? value.version : 2,
+    route:
+      typeof value.route === 'string' && value.route ? value.route : route,
+    generation: Number.isFinite(value.generation)
+      ? value.generation
+      : generationFallback,
+    selectors,
+    stableId,
+    legacy: false,
+  };
+};
+
+const isRecognizedStoredSnapshot = (value, route) => {
+  if (Array.isArray(value)) {
+    return (
+      value.length > 0 &&
+      value.every((selector) => typeof selector === 'string' && selector)
+    );
+  }
+  if (!value || typeof value !== 'object') return false;
+  if (
+    value.routes &&
+    typeof value.routes === 'object' &&
+    !Array.isArray(value.routes)
+  ) {
+    return Object.values(value.routes).some((routeValue) =>
+      isRecognizedStoredSnapshot(routeValue, route)
+    );
+  }
+  if (value[route] !== undefined) {
+    return isRecognizedStoredSnapshot(value[route], route);
+  }
+  return (
+    getSnapshotSelectors(value).length > 0 ||
+    getSnapshotStableId(value) !== null
+  );
+};
+
+const getStorageKeys = (storage) => {
+  const keys = [];
+  try {
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key) keys.push(key);
+    }
+  } catch {
+    // ignore storage implementations that cannot enumerate keys
+  }
+  return keys;
+};
+
+const getReturnFocusStorageKeys = (persistence, route) => {
+  const keys = [];
+  const add = (key) => {
+    if (typeof key === 'string' && key && !keys.includes(key)) keys.push(key);
+  };
+
+  add(persistence.key);
+  if (route && !persistence.explicitKey) {
+    add(`${persistence.key}:${route}`);
+    add(`${persistence.key}:${encodeURIComponent(route)}`);
+  }
+  if (!persistence.explicitKey) {
+    RETURN_FOCUS_STORAGE_KEY_ALIASES.forEach(add);
+  }
+  getStorageKeys(persistence.storage).forEach((key) => {
+    if (RETURN_FOCUS_STORAGE_KEY_PATTERN.test(key)) {
+      add(key);
+      return;
+    }
+    try {
+      const parsed = parseStorageValue(persistence.storage.getItem(key));
+      if (
+        parsed.status === 'valid' &&
+        isRecognizedStoredSnapshot(parsed.value, route || '')
+      ) {
+        add(key);
+      }
+    } catch {
+      // ignore unreadable entries; they must be left as-is
+    }
+  });
+  return keys;
+};
+
+const collectStoredGenerations = (value, generations) => {
+  if (!value || typeof value !== 'object') return;
+  if (Number.isFinite(value.generation)) generations.push(value.generation);
+  if (
+    value.routes &&
+    typeof value.routes === 'object' &&
+    !Array.isArray(value.routes)
+  ) {
+    Object.values(value.routes).forEach((routeValue) =>
+      collectStoredGenerations(routeValue, generations)
+    );
+  }
+};
+
+const getStoredReturnFocusGeneration = (persistence) => {
+  const generations = [];
+  for (const key of getReturnFocusStorageKeys(persistence)) {
+    let raw;
+    try {
+      raw = persistence.storage.getItem(key);
+    } catch {
+      continue;
+    }
+    const parsed = parseStorageValue(raw);
+    if (parsed.status === 'valid') {
+      collectStoredGenerations(parsed.value, generations);
+    }
+  }
+  return generations.length ? Math.max(...generations) : 0;
+};
+
+const getNextReturnFocusGeneration = (persistence, doc) => {
+  try {
+    const configuredGeneration = persistence?.getGeneration;
+    if (configuredGeneration !== undefined) {
+      const value =
+        typeof configuredGeneration === 'function'
+          ? configuredGeneration(doc)
+          : configuredGeneration;
+      if (Number.isFinite(value)) return value;
+    }
+  } catch {
+    // fall through to the stored generation
+  }
+  if (persistence) {
+    return getStoredReturnFocusGeneration(persistence) + 1;
+  }
+  return nextDocumentReturnGeneration(doc);
+};
+
+const createReturnFocusSnapshot = (
+  node,
+  route,
+  generation,
+  config,
+  doc
+) => {
+  const selectors = getFocusSelectors(node, config, doc);
+  const stableId = getStableFocusId(node, config, doc);
+  if (!selectors.length && !stableId) return null;
+  return {
+    version: 2,
+    route,
+    generation,
+    selectors,
+    stableId,
+    id: stableId,
+  };
+};
+
+const findStoredReturnFocusSnapshot = (persistence, route) => {
+  for (const key of getReturnFocusStorageKeys(persistence, route)) {
+    let raw;
+    try {
+      raw = persistence.storage.getItem(key);
+    } catch {
+      continue;
+    }
+    const parsed = parseStorageValue(raw);
+    if (parsed.status !== 'valid') continue;
+    const snapshot = normalizeSnapshot(parsed.value, route, 0);
+    if (snapshot && snapshot.route === route) {
+      return { ...snapshot, key };
+    }
+  }
+
+  // Compatibility fallback for legacy snapshots written under an older key
+  // that may not match our current naming pattern.
+  for (const key of getStorageKeys(persistence.storage)) {
+    let raw;
+    try {
+      raw = persistence.storage.getItem(key);
+    } catch {
+      continue;
+    }
+    const parsed = parseStorageValue(raw);
+    if (parsed.status !== 'valid' || !Array.isArray(parsed.value)) continue;
+    const snapshot = normalizeSnapshot(parsed.value, route, 0);
+    if (snapshot && snapshot.route === route) {
+      return { ...snapshot, key };
+    }
+  }
+  return null;
+};
+
+const mergeStoredSnapshot = (existing, snapshot) => {
+  const existingRouteSnapshot =
+    Array.isArray(existing)
+      ? existing
+      : existing?.routes?.[snapshot.route] ??
+        (existing?.route === snapshot.route ? existing : undefined);
+  const selectors = [...getSnapshotSelectors(existingRouteSnapshot)];
+  snapshot.selectors.forEach((selector) => addUniqueSelector(selectors, selector));
+
+  const routeSnapshot = {
+    version: 2,
+    generation: snapshot.generation,
+    selectors,
+    stableId: snapshot.stableId,
+    id: snapshot.stableId,
+  };
+
+  if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+    return {
+      version: 2,
+      route: snapshot.route,
+      generation: snapshot.generation,
+      selectors,
+      stableId: snapshot.stableId,
+      id: snapshot.stableId,
+      routes: { [snapshot.route]: routeSnapshot },
+    };
+  }
+
+  const routes =
+    existing.routes &&
+    typeof existing.routes === 'object' &&
+    !Array.isArray(existing.routes)
+      ? { ...existing.routes }
+      : {};
+
+  // Preserve direct snapshots from other routes when upgrading to the routed
+  // format.
+  if (
+    !routes[snapshot.route] &&
+    typeof existing.route === 'string' &&
+    (Array.isArray(existing.selectors) || existing.stableId)
+  ) {
+    routes[existing.route] = {
+      version: existing.version,
+      generation: existing.generation,
+      selectors: existing.selectors,
+      stableId: existing.stableId,
+    };
+  }
+
+  routes[snapshot.route] = routeSnapshot;
+  return {
+    ...existing,
+    version: 2,
+    route: snapshot.route,
+    generation: snapshot.generation,
+    selectors,
+    stableId: snapshot.stableId,
+    id: snapshot.stableId,
+    routes,
+  };
+};
+
+const persistStoredReturnFocusSnapshot = (persistence, snapshot) => {
+  if (!persistence || !snapshot) return;
+  let primaryRaw = null;
+  try {
+    primaryRaw = persistence.storage.getItem(persistence.key);
+  } catch {
+    return;
+  }
+  const primary = parseStorageValue(primaryRaw);
+  if (
+    primary.status === 'unreadable' ||
+    (primary.status === 'valid' &&
+      !isRecognizedStoredSnapshot(primary.value, snapshot.route))
+  ) {
+    // If the primary snapshot is not understood, leave storage untouched.
+    return;
+  }
+
+  for (const key of getReturnFocusStorageKeys(persistence, snapshot.route)) {
+    let raw = null;
+    try {
+      raw = persistence.storage.getItem(key);
+    } catch {
+      continue;
+    }
+
+    const parsed = parseStorageValue(raw);
+    if (
+      parsed.status === 'unreadable' ||
+      (parsed.status === 'valid' &&
+        !isRecognizedStoredSnapshot(parsed.value, snapshot.route))
+    ) {
+      // Leave values we do not understand exactly as they are.
+      continue;
+    }
+
+    try {
+      const nextValue = mergeStoredSnapshot(
+        parsed.status === 'valid' ? parsed.value : undefined,
+        snapshot
+      );
+      persistence.storage.setItem(key, JSON.stringify(nextValue));
+    } catch {
+      // Storage may be unavailable, full, or blocked by privacy settings.
+    }
+  }
+};
+
+const resolveStoredReturnFocusNode = (
+  persistence,
+  route,
+  snapshot,
+  doc
+) => {
+  if (!persistence) return null;
+  const storedSnapshots = [];
+  if (snapshot && snapshot.route === route) storedSnapshots.push(snapshot);
+  const persisted = findStoredReturnFocusSnapshot(persistence, route);
+  if (persisted) storedSnapshots.push(persisted);
+
+  for (const stored of storedSnapshots) {
+    const selectors = [...(stored.selectors || [])];
+    if (stored.stableId) {
+      selectors.push(
+        `[data-focus-id="${escapeCssAttribute(stored.stableId)}"]`,
+        `#${escapeCssIdentifier(stored.stableId)}`
+      );
+    }
+    for (const selector of selectors) {
+      try {
+        const node = doc.querySelector(selector);
+        if (node) return node;
+      } catch {
+        // ignore selectors this document cannot parse
+      }
+    }
+  }
+  return null;
+};
+
+const isNodeConnected = (node, doc) => {
+  if (!node) return false;
+  if (typeof node.isConnected === 'boolean') return node.isConnected;
+  return !!doc?.documentElement?.contains(node);
+};
+
 // A delayed return must not override a newer focus-trap interaction. Keep this
 // per document so separate stacks share ownership while iframes remain independent.
 const documentInteractions = new WeakMap();
@@ -191,6 +1004,8 @@ const createFocusTrap = function (elements, userOptions) {
     // Tracks the current activation and any prior trap whose isolation it suspended.
     activation: undefined,
     nodeFocusedBeforeActivation: null,
+    returnFocusSnapshot: null,
+    returnFocusGeneration: undefined,
     mostRecentlyFocusedNode: null,
     active: false,
     paused: false,
@@ -1136,6 +1951,30 @@ const createFocusTrap = function (elements, userOptions) {
         state.paused = false;
         state.nodeFocusedBeforeActivation = getActiveElement(doc);
 
+        const returnFocusGeneration = nextDocumentReturnGeneration(doc);
+        state.returnFocusGeneration = returnFocusGeneration;
+        const persistence = getReturnFocusPersistence(config, doc);
+        if (
+          persistence &&
+          config.returnFocusOnDeactivate !== false &&
+          state.nodeFocusedBeforeActivation
+        ) {
+          const route = resolveRoute(persistence.route, doc);
+          const storedGeneration = getNextReturnFocusGeneration(
+            persistence,
+            doc
+          );
+          const snapshot = createReturnFocusSnapshot(
+            state.nodeFocusedBeforeActivation,
+            route,
+            storedGeneration,
+            config,
+            doc
+          );
+          state.returnFocusSnapshot = snapshot;
+          persistStoredReturnFocusSnapshot(persistence, snapshot);
+        }
+
         onActivate?.({ trap });
 
         const finishActivation = () => {
@@ -1231,6 +2070,7 @@ const createFocusTrap = function (elements, userOptions) {
       // Automatic parent resumption is part of this interaction. Capture before
       // its callbacks can start a new interaction (including reopening this trap).
       const activation = state.activation;
+      const returnFocusGeneration = documentReturnGenerations.get(doc) || 0;
       const interaction = {};
       documentInteractions.set(doc, interaction);
       activeFocusTraps.deactivateTrap(trapStack, trap);
@@ -1262,15 +2102,36 @@ const createFocusTrap = function (elements, userOptions) {
         if (
           returnFocus &&
           state.activation === activation &&
+          documentReturnGenerations.get(doc) === returnFocusGeneration &&
           documentInteractions.get(doc) === interaction
         ) {
-          const returnNode = getReturnFocusNode(
+          let returnNode = getReturnFocusNode(
             state.nodeFocusedBeforeActivation
           );
+          if (
+            returnNode !== false &&
+            !isNodeConnected(returnNode, doc)
+          ) {
+            const persistence = getReturnFocusPersistence(config, doc);
+            const route = persistence
+              ? resolveRoute(persistence.route, doc)
+              : getDocumentRoute(doc);
+            const snapshot = state.returnFocusSnapshot;
+            returnNode = false;
+            if (snapshot && snapshot.route === route) {
+              returnNode = resolveStoredReturnFocusNode(
+                persistence,
+                route,
+                snapshot,
+                doc
+              );
+            }
+          }
           // A custom resolver may activate a trap, including this one.
           // Recheck ownership before focusing its returned target.
           if (
             state.activation === activation &&
+            documentReturnGenerations.get(doc) === returnFocusGeneration &&
             documentInteractions.get(doc) === interaction
           ) {
             tryFocus(returnNode);

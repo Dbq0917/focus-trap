@@ -36,6 +36,84 @@ declare module 'focus-trap' {
     trap: FocusTrap;
   };
 
+  /**
+   * Configuration for route-scoped return-focus snapshots kept in session
+   * storage. Snapshots let focus return to a trigger that was replaced by a
+   * client-side re-render.
+   */
+  export interface ReturnFocusStorageOptions {
+    /** Storage to use. Defaults to `window.sessionStorage`. */
+    storage?:
+      | Storage
+      | 'session'
+      | 'sessionStorage'
+      | 'local'
+      | 'localStorage'
+      | false;
+    /** Key under which the route snapshots are stored. */
+    key?: string;
+    /** Alias for `key`. */
+    storageKey?: string;
+    /** Alias for `key`. */
+    sessionKey?: string;
+    /** Alias for `key`. */
+    snapshotKey?: string;
+    /**
+     * Route identifier used to isolate snapshots. Defaults to
+     * `pathname + search + hash` from the trap's document.
+     */
+    route?: string | ((doc?: Document) => string);
+    /** Alias for `route`. */
+    getRoute?: (doc?: Document) => string;
+    /** Alias for `route`. */
+    routeKey?: string | ((doc?: Document) => string);
+    /** Alias for `route`. */
+    getRouteKey?: (doc?: Document) => string;
+    /** Alias for `route`. */
+    routeId?: string | ((doc?: Document) => string);
+    /** Returns the stable identifier used to find a remounted trigger. */
+    getStableId?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | null | undefined;
+    /** Alias for `getStableId`. */
+    stableId?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | null | undefined;
+    /** Alias for `getStableId`. */
+    getFocusId?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | null | undefined;
+    /** Alias for `getStableId`. */
+    focusId?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | null | undefined;
+    /** Alias for `getStableId`. */
+    getId?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | null | undefined;
+    /** Returns CSS selectors used to find a remounted trigger. */
+    getSelectors?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | string[] | null | undefined;
+    /** Alias for `getSelectors`. */
+    selectors?: string | string[];
+    /** Alias for `getSelectors`. */
+    getReturnFocusSelectors?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | string[] | null | undefined;
+    /** Override the snapshot generation. */
+    generation?: number;
+    /** Alias for `generation`. */
+    getGeneration?: (doc?: Document) => number;
+  }
+
   export interface Options {
     /**
      * A function that will be called **before** sending focus to the
@@ -159,6 +237,51 @@ declare module 'focus-trap' {
      * focus will *not* return to the element that had focus before activation.
      */
     returnFocusOnDeactivate?: boolean;
+    /**
+     * Enables route-scoped session snapshots used to find a trigger after a
+     * client-side route re-render replaced the original node. Enabled by
+     * default when session storage is available; set to `false` to opt out.
+     * A string value is treated as the storage key.
+     */
+    returnFocusStorage?:
+      | boolean
+      | string
+      | ReturnFocusStorageOptions
+      | Storage;
+    /**
+     * The session-storage key used for the return-focus snapshot. Defaults to
+     * `focus-trap:return-focus`.
+     */
+    returnFocusStorageKey?: string;
+    /**
+     * Returns the current route. Defaults to
+     * `pathname + search + hash` from the trap's document.
+     */
+    returnFocusRoute?: string | ((doc?: Document) => string);
+    /**
+     * Returns the stable identifier for a trigger node. By default,
+     * `data-focus-id`, `id`, and other stable attributes are used.
+     */
+    getReturnFocusId?: (
+      node: HTMLElement | SVGElement,
+      doc?: Document
+    ) => string | null | undefined;
+    /** Alias for `returnFocusStorage`. */
+    returnFocusSnapshot?:
+      | boolean
+      | string
+      | ReturnFocusStorageOptions
+      | Storage;
+    /** Alias for `returnFocusStorage`. */
+    returnFocusPersistence?:
+      | boolean
+      | string
+      | ReturnFocusStorageOptions
+      | Storage;
+    /** Alias for `returnFocusStorageKey`. */
+    returnFocusSnapshotKey?: string;
+    /** Alias for `returnFocusRoute`. */
+    getReturnFocusRoute?: (doc?: Document) => string;
     /**
      * By default, focus trap on deactivation will return to the element
      * that was focused before activation.
